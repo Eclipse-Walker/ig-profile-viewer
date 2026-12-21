@@ -1,9 +1,7 @@
 #!/bin/bash
-# Builds a minified package/ig-profile-viewer-<version>/ using bun.
-# Minify only (store-safe) — NOT obfuscation, which Chrome Web Store forbids.
+# Minify only: the Chrome Web Store forbids obfuscation.
 
-# Resolve bun: PATH first, then common install dirs (Git Bash on Windows often
-# doesn't have ~/.bun on PATH). Override with BUN=/path/to/bun if needed.
+# Git Bash on Windows often lacks ~/.bun/bin on PATH. Override with BUN=/path/to/bun.
 BUN="${BUN:-bun}"
 if ! command -v "$BUN" >/dev/null 2>&1; then
   for c in "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bun.exe" "$USERPROFILE/.bun/bin/bun.exe"; do

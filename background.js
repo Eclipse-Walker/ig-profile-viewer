@@ -1,13 +1,12 @@
-// User-Agent strings required by Instagram's private API for each endpoint.
-const IG_UA_IPHONE =
-  "Mozilla/5.0 (iPhone; CPU iPhone OS 12_3_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 105.0.0.11.118 (iPhone11,8; iOS 12_3_1; en_US; en-US; scale=2.00; 828x1792; 165586599)";
-const IG_UA_ANDROID =
+const IG_INFO_API_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 9; GM1903 Build/PKQ1.190110.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/75.0.3770.143 Mobile Safari/537.36 Instagram 103.1.0.15.119 Android (28/9; 420dpi; 1080x2260; OnePlus; GM1903; OnePlus7; qcom; sv_SE; 164094539)";
+
+const CONTEXT_MENU_ID = "parent";
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     title: "IG Profile Viewer",
-    id: "parent",
+    id: CONTEXT_MENU_ID,
   });
 });
 
@@ -17,8 +16,7 @@ async function getCurrentTab() {
   return tab;
 }
 
-// Routes a tab to the matching platform handler.
-async function handleProfilePicture(tab, { download }) {
+async function showProfilePicture(tab, { download }) {
   if (tab.url.includes("instagram.com")) {
     await handleInstagram(tab, { download });
   } else if (tab.url.includes("tiktok.com")) {
@@ -31,7 +29,7 @@ chrome.action.onClicked.addListener(async () => {
   try {
     const tab = await getCurrentTab();
     console.log(`download: ${tab.url}`);
-    await handleProfilePicture(tab, { download: true });
+    await showProfilePicture(tab, { download: true });
   } catch (error) {
     console.warn("error:onClicked:", error);
   }
@@ -39,7 +37,7 @@ chrome.action.onClicked.addListener(async () => {
 
 //MARK:Context menu
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== "parent") {
+  if (info.menuItemId !== CONTEXT_MENU_ID) {
     console.warn("error:contextMenus-onClicked");
     return;
   }
@@ -48,15 +46,13 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       console.warn("Tab or URL is undefined");
       return;
     }
-    await handleProfilePicture(tab, { download: false });
+    await showProfilePicture(tab, { download: false });
   } catch (error) {
     console.warn("error:genericOnClick:", error);
   }
 });
 
-// Applies a dynamic User-Agent override. Returns a promise so callers can
-// await it and guarantee the rule is active before the request fires.
-function modifyHeaders(headerStr) {
+function overrideInstagramApiUserAgent(userAgent) {
   return chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: [1],
     addRules: [
@@ -66,7 +62,7 @@ function modifyHeaders(headerStr) {
         action: {
           type: "modifyHeaders",
           requestHeaders: [
-            { header: "User-Agent", operation: "set", value: headerStr },
+            { header: "User-Agent", operation: "set", value: userAgent },
           ],
         },
         condition: {
@@ -86,7 +82,7 @@ function modifyHeaders(headerStr) {
 //MARK:Instagram
 async function handleInstagram(tab, { download }) {
   const username = parseInstagramUsername(tab.url);
-  const profile = await getInstagramWebProfile(username);
+  const profile = await getInstagramProfileFromPage(username, tab.id);
   const imageUrl = await resolveInstagramImageUrl(profile, tab.id);
 
   if (!imageUrl) {
@@ -108,53 +104,92 @@ async function handleInstagram(tab, { download }) {
   }
 }
 
+const IG_NON_PROFILE_PATHS = new Set([
+  "p",
+  "reel",
+  "reels",
+  "tv",
+  "stories",
+  "explore",
+  "direct",
+  "accounts",
+  "about",
+  "legal",
+  "developer",
+  "web",
+  "api",
+  "challenge",
+]);
+
 function parseInstagramUsername(link) {
-  const match = link.match(/(?<=instagram\.com\/)[A-Za-z0-9_.]+/);
-  if (!match)
-    throw new Error(`Could not parse Instagram username from: ${link}`);
-  return match[0];
-}
-
-// Fetches the public web profile. This endpoint is reliable (it rides the
-// browser's logged-in instagram.com cookies) and already carries the profile
-// picture URLs as a guaranteed fallback.
-async function getInstagramWebProfile(username) {
-  modifyHeaders(IG_UA_IPHONE);
-  const url = `https://i.instagram.com/api/v1/users/web_profile_info/?username=${username}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`IG web_profile_info failed: ${res.status}`);
-  const out = await res.json();
-  const user = out?.data?.user;
-  if (!user?.id) throw new Error("IG web_profile_info missing user id");
-  return user;
-}
-
-// Tries the highest-res source first and falls back down the chain:
-//   1. IG's own web GraphQL (true 1080px "www" image, needs an active IG login)
-//   2. Private mobile /info/ endpoint (1080px but often center-cropped)
-//   3. URLs already present in the web profile (last resort, ~320px)
-async function resolveInstagramImageUrl(profile, tabId) {
-  try {
-    const hd = await getInstagramHDViaGraphQL(profile, tabId);
-    if (hd) return hd;
-  } catch (error) {
-    console.warn("[IG] GraphQL HD lookup failed, falling back:", error);
-  }
-  try {
-    const info = await getInstagramUserInfo(profile.id);
-    const hd = info?.hd_profile_pic_url_info?.url;
-    if (hd) return hd;
-  } catch (error) {
-    console.warn(
-      "[IG] /info/ lookup failed, falling back to web profile:",
-      error,
+  const { hostname, pathname } = new URL(link);
+  if (!/(^|\.)instagram\.com$/.test(hostname))
+    throw new Error(`Not an Instagram URL: ${link}`);
+  const [first, second] = pathname.split("/").filter(Boolean);
+  const isStory = first === "stories";
+  const candidate = isStory ? second : first;
+  const isRoute = !isStory && IG_NON_PROFILE_PATHS.has(candidate?.toLowerCase());
+  if (!candidate || isRoute || !/^[A-Za-z0-9_.]{1,30}$/.test(candidate)) {
+    throw new Error(
+      `Open an Instagram profile page first (could not get a username from: ${link})`,
     );
   }
-  return profile.profile_pic_url_hd || profile.profile_pic_url;
+  return candidate;
+}
+
+// IG retired web_profile_info (404 for every user), so read the id from the profile page.
+// Fetched fresh rather than read from the DOM, which goes stale after in-app navigation.
+async function getInstagramProfileFromPage(username, tabId) {
+  if (!tabId) throw new Error("No tab id for IG profile lookup");
+  const [{ result } = {}] = await chrome.scripting.executeScript({
+    target: { tabId },
+    args: [{ username }],
+    func: async ({ username }) => {
+      const res = await fetch(`/${encodeURIComponent(username)}/`, {
+        credentials: "include",
+      });
+      if (!res.ok) return { error: `profile page HTTP ${res.status}` };
+      const html = await res.text();
+      const id = html.match(/"profile_id":"?(\d+)"?/)?.[1];
+      const escapedOgImage = html.match(
+        /<meta property="og:image" content="([^"]+)"/,
+      )?.[1];
+      const pic = escapedOgImage
+        ? new DOMParser().parseFromString(escapedOgImage, "text/html")
+            .documentElement.textContent
+        : undefined;
+      return { id, pic };
+    },
+  });
+  if (!result) throw new Error("IG profile lookup: no result from tab");
+  if (result.error) throw new Error(`IG profile lookup: ${result.error}`);
+  if (!result.id)
+    throw new Error(`IG profile lookup: no user id for "${username}"`);
+  return { id: result.id, username, profile_pic_url: result.pic };
+}
+
+async function resolveInstagramImageUrl(profile, tabId) {
+  const sourcesBestFirst = [
+    ["GraphQL", () => getInstagramHDViaGraphQL(profile, tabId)],
+    [
+      "/info/",
+      async () =>
+        (await getInstagramUserInfo(profile.id))?.hd_profile_pic_url_info?.url,
+    ],
+  ];
+  for (const [name, getUrl] of sourcesBestFirst) {
+    try {
+      const url = await getUrl();
+      if (url) return url;
+    } catch (error) {
+      console.warn(`[IG] ${name} lookup failed, falling back:`, error);
+    }
+  }
+  return profile.profile_pic_url;
 }
 
 async function getInstagramUserInfo(userId) {
-  modifyHeaders(IG_UA_ANDROID);
+  await overrideInstagramApiUserAgent(IG_INFO_API_USER_AGENT);
   const url = `https://i.instagram.com/api/v1/users/${userId}/info/`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`IG user info failed: ${res.status}`);
@@ -162,28 +197,19 @@ async function getInstagramUserInfo(userId) {
   return out.user;
 }
 
-// doc_id for IG's internal "PolarisProfilePageContentQuery" persisted GraphQL
-// query. Meta rotates this whenever the web JS bundle redeploys, with no
-// warning, so this is expected to break periodically — that's fine, the
-// caller just falls back to the lower-res mobile API.
-const IG_PROFILE_DOC_ID = "26672929172408668";
+// Meta rotates this on web redeploys; when it breaks, the /info/ fallback takes over.
+const IG_PROFILE_QUERY_DOC_ID = "26672929172408668";
 
-// Requires an active Instagram login. The whole request runs INSIDE the IG tab
-// (via scripting.executeScript), so it inherits the page's own origin, referer,
-// cookies and session tokens — a service-worker fetch gets rejected by IG's
-// session-integrity check (error 1357004). Version params (__rev/__spin_*/__hs)
-// are scraped from the page to satisfy that same check; missing ones are omitted.
+// Needs an IG login. Runs in the tab: from the service worker IG rejects it (error 1357004).
 async function getInstagramHDViaGraphQL(profile, tabId) {
   if (!tabId) throw new Error("No tab id for IG GraphQL request");
   const [{ result } = {}] = await chrome.scripting.executeScript({
     target: { tabId },
-    args: [{ docId: IG_PROFILE_DOC_ID, userId: String(profile.id) }],
+    args: [{ docId: IG_PROFILE_QUERY_DOC_ID, userId: String(profile.id) }],
     func: async ({ docId, userId }) => {
-      // Tokens/version params live only in inline <script> JSON. Scanning those
-      // is far cheaper than serialising the whole rendered DOM via innerHTML.
-      let html = "";
-      for (const s of document.scripts) html += s.textContent;
-      const pick = (re) => html.match(re)?.[1];
+      let inlineScripts = "";
+      for (const s of document.scripts) inlineScripts += s.textContent;
+      const pick = (re) => inlineScripts.match(re)?.[1];
 
       const fbDtsg = pick(/"DTSGInitialData",\[\],\{"token":"([^"]+)"/);
       const lsd = pick(/"LSD",\[\],\{"token":"([^"]+)"/);
@@ -197,15 +223,15 @@ async function getInstagramHDViaGraphQL(profile, tabId) {
         };
       }
 
-      let jz = 0;
-      for (const ch of fbDtsg) jz += ch.charCodeAt(0);
+      let dtsgCharCodeSum = 0;
+      for (const ch of fbDtsg) dtsgCharCodeSum += ch.charCodeAt(0);
 
       const body = new URLSearchParams({
         av: "17841406999930309",
         __a: "1",
         __comet_req: "7",
         fb_dtsg: fbDtsg,
-        jazoest: `2${jz}`,
+        jazoest: `2${dtsgCharCodeSum}`,
         lsd,
         fb_api_caller_class: "RelayModern",
         fb_api_req_friendly_name: "PolarisProfilePageContentQuery",
@@ -221,7 +247,7 @@ async function getInstagramHDViaGraphQL(profile, tabId) {
         doc_id: docId,
       });
 
-      const version = [
+      const pageVersionParams = [
         [
           "__rev",
           /"(?:__spin_r|spin_r|server_revision|client_revision)":(\d+)/,
@@ -235,9 +261,9 @@ async function getInstagramHDViaGraphQL(profile, tabId) {
         ["__hs", /"(?:__hs|haste_session)":"([^"]+)"/],
         ["__hsi", /"(?:__hsi|hsi)":"?(\d+)"?/],
       ];
-      for (const [key, re] of version) {
-        const v = html.match(re)?.[1];
-        if (v) body.set(key, v);
+      for (const [key, re] of pageVersionParams) {
+        const value = pick(re);
+        if (value) body.set(key, value);
       }
 
       const res = await fetch("/api/graphql", {

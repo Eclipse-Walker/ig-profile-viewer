@@ -13,10 +13,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          # Default GITHUB_TOKEN pushes as github-actions[bot], which has no
-          # role and can't satisfy a role-based ruleset bypass (e.g. "Repository
-          # admin"). Using a PAT from an actual admin account makes the push
-          # authenticate as that user instead, so the bypass applies.
+          # GITHUB_TOKEN's bot has no role, so it can't use the ruleset's admin bypass.
           token: ${{ secrets.ADMIN_PAT }}
 
       - name: Install jq
@@ -39,9 +36,6 @@ jobs:
       - name: Commit and push changes
         run: |
           git add manifest.json
-          # [skip ci] tells GitHub to skip triggering ANY workflow (including
-          # this one and create-tag.yml) for this push. Without it, pushing
-          # with ADMIN_PAT (a real user, unlike GITHUB_TOKEN) re-triggers
-          # update-version.yml on its own commit — infinite version-bump loop.
+          # [skip ci]: a push as ADMIN_PAT would re-trigger this workflow forever.
           git commit -m "${{ env.NEW_VERSION }} [skip ci]"
           git push
