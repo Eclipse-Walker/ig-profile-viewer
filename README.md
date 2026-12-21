@@ -66,13 +66,14 @@ bash buildscripts/build_unpacked.sh
 ```
 
 #### Zipped package (for Chrome Web Store upload)
-Builds `package/ig-profile-viewer-<version>.zip`:
+Builds the minified extension and zips it to `package/ig-profile-viewer-<version>.zip` (needs [Bun](https://bun.sh)):
 
 ```bash
 bash buildscripts/build_package.sh
 ```
 
-> On first run, grant execution permission with `chmod +x buildscripts/*.sh`.
+#### Release
+Every push to `main` runs `.github/workflows/release.yml`: it bumps the patch version in `manifest.json`, builds the zip, and publishes it as GitHub release `v<version>`. The workflow needs an `ADMIN_PAT` secret from an account on the `main` ruleset's bypass list.
 
 ---
 

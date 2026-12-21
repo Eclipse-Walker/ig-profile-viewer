@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          # GITHUB_TOKEN's bot has no role, so it can't use the ruleset's admin bypass.
+          token: ${{ secrets.ADMIN_PAT }}
+
+      - name: Bump version
+        id: bump
+        run: echo "version=$(bash buildscripts/update_version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push version bump
+        id: commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add manifest.json
+          # [skip ci]: a push as ADMIN_PAT would re-trigger this workflow forever.
+          git commit -m "chore(release): v${{ steps.bump.outputs.version }} [skip ci]"
+          git push
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build extension package
+        run: bash buildscripts/build_package.sh
+
+      - name: Create GitHub release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: v${{ steps.bump.outputs.version }}
+          commit: ${{ steps.commit.outputs.sha }}
+          name: v${{ steps.bump.outputs.version }}
+          generateReleaseNotes: true
+          artifacts: package/*.zip
+          artifactErrorsFailBuild: true

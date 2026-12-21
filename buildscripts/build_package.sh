@@ -1,17 +1,12 @@
 #!/bin/bash
+# Zips the minified build for Chrome Web Store upload and GitHub releases.
+set -euo pipefail
+
+bash buildscripts/build_min.sh
 
 version=$(grep -Po '"version": *"\K[^"]*' manifest.json)
+name="ig-profile-viewer-$version"
 
-zipfile="ig-profile-viewer-$version.zip"
+(cd "package/$name" && zip -qr "../$name.zip" .)
 
-if [ ! -d "package" ]; then
-  mkdir package
-else
-  rm -rf package/*
-fi
-
-files_to_zip=("icons" "background.js" "manifest.json" "rules.json")
-
-zip -r "package/$zipfile" "${files_to_zip[@]}"
-
-echo "Zipping complete! Created package/$zipfile"
+echo "Package complete! -> package/$name.zip"

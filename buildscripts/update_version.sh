@@ -1,25 +1,13 @@
 #!/bin/bash
+# Bumps the patch version in manifest.json and prints the new version.
+set -euo pipefail
 
-JSON_FILE="manifest.json"
+manifest="manifest.json"
+current_version=$(jq -r '.version' "$manifest")
+IFS='.' read -r major minor patch <<< "$current_version"
+new_version="$major.$minor.$((patch + 1))"
 
-if [[ ! -f "$JSON_FILE" ]]; then
-  echo "Error: File $JSON_FILE does not exist."
-  exit 1
-fi
+jq --arg version "$new_version" '.version = $version' "$manifest" > "$manifest.tmp"
+mv "$manifest.tmp" "$manifest"
 
-current_version=$(jq -r '.version' "$JSON_FILE")
-
-if [[ -z "$current_version" ]]; then
-  echo "Error: Could not read version from $JSON_FILE."
-  exit 1
-fi
-
-IFS='.' read -r -a version_parts <<< "$current_version"
-
-((version_parts[2]++))
-
-new_version=$(IFS='.'; echo "${version_parts[*]}")
-
-jq --arg version "$new_version" '.version = $version' "$JSON_FILE" > temp.json && mv temp.json "$JSON_FILE"
-
-echo "Updated version from $current_version to $new_version"
+echo "$new_version"
